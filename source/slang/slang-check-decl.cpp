@@ -7522,6 +7522,45 @@ static void removeStaticLookupItems(LookupResult& lookupResult)
     }
 }
 
+// Removes the items of `lookupResult` that cannot take a value of type `thisType` as `this`.
+//
+// The items were looked up in a type other than `thisType`, so any breadcrumbs of an item
+// (such as a cast to a base struct) start from that other type, and the item is removed.
+// An item without breadcrumbs stays only if its method, or the target method of a function
+// alias, has `thisType` as the type of `this`.
+//
+static void removeLookupItemsWithOtherThisType(
+    SemanticsVisitor* visitor,
+    LookupResult& lookupResult,
+    Type* thisType)
+{
+    List<LookupResultItem> newItems;
+    for (auto item : lookupResult)
+    {
+        if (item.breadcrumbs)
+            continue;
+
+        auto callableDeclRef = item.declRef.as<CallableDecl>();
+        if (!callableDeclRef)
+            continue;
+
+        auto funcDeclRef = getResolvedFunc(callableDeclRef).as<FunctionDeclBase>();
+        if (!funcDeclRef)
+            continue;
+
+        auto itemThisType = getTypeForThisExpr(visitor, funcDeclRef).type;
+        if (itemThisType && itemThisType->equals(thisType))
+            newItems.add(item);
+    }
+
+    lookupResult.items = newItems;
+    lookupResult.item = LookupResultItem();
+    if (lookupResult.items.getCount() > 0)
+    {
+        lookupResult.item = lookupResult.items[0];
+    }
+}
+
 // Returns true if declRef points to an interface method requirement that has a default
 // implementation.
 HasInterfaceDefaultImplModifier* hasDefaultImpl(DeclRef<Decl> declRef)
@@ -7671,6 +7710,33 @@ bool SemanticsVisitor::trySynthesizeMethodRequirementWitness(
             // Restore the full lookup result and keep only non-static items.
             baseOverloadedExpr->lookupResult2 = lookupResult;
             removeStaticLookupItems(baseOverloadedExpr->lookupResult2);
+
+            // The items were looked up in the conforming type, and overload resolution
+            // does not check the base that we supply against that type. If the first
+            // argument has another type, keep only the items that can take it as `this`.
+            // Consider:
+            //
+            //      interface IHit { float value() {...} static float value(Packed p) {...} }
+            //      struct Hit : IHit { override float value() {...} }
+            //
+            // Without this filter, the static `value(Packed)` requirement gets a wrapper
+            // that calls `Hit.value()` with `p` as `this`. With it, synthesis fails, and
+            // the conformance uses the default implementation from `IHit`.
+            //
+            // The first argument can have another type and still be valid. For example,
+            // a `[ForwardDerivative]` on a member method makes the method's function type
+            // conform to `IForwardDifferentiable` through a `fwd_diff` alias to the
+            // derivative method, and the first argument is the `this` of that method.
+            //
+            auto firstArgType = synArgs[0]->type.type;
+            if (!firstArgType->equals(context->conformingType))
+            {
+                removeLookupItemsWithOtherThisType(
+                    this,
+                    baseOverloadedExpr->lookupResult2,
+                    firstArgType);
+            }
+
             if (baseOverloadedExpr->lookupResult2.isValid())
             {
                 nonStaticSatisfiesStatic = true;
