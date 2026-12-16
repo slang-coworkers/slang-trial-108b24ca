@@ -4493,6 +4493,9 @@ QualType getTypeForThisExpr(SemanticsVisitor* visitor, FunctionDeclBase* funcDec
 
 QualType getTypeForThisExpr(SemanticsVisitor* visitor, DeclRef<FunctionDeclBase> funcDeclRef);
 
+/// Returns the function that `declRef` calls, following function aliases to their targets.
+DeclRef<CallableDecl> getResolvedFunc(DeclRef<CallableDecl> declRef);
+
 bool isUnsizedArrayType(Type* type);
 
 bool isInterfaceType(Type* type);
